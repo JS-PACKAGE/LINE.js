@@ -332,7 +332,10 @@ export class EvexLineProvider implements LineProvider {
   ) {}
 
   private createBase(): BaseClient {
-    const base = new BaseClient({ device: this.device, storage: this.storage, ...(this.fetch ? { fetch: this.fetch } : {}) });
+    // Since 2026-11-18 LINE's encrypted gateway (/enc) answers every request with an empty 404, and linejs'
+    // "auto" sends V3-token talk calls there, so getProfile (restore and QR login alike) always failed.
+    // linejs' maintainers advise the plain path until LINE fixes it (evex-dev/linejs#280); it is still HTTPS.
+    const base = new BaseClient({ device: this.device, storage: this.storage, legy: { encrypted: false }, ...(this.fetch ? { fetch: this.fetch } : {}) });
     // Helpers return Client only after login, too late to attach this listener.
     base.on("update:authtoken", (token) => {
       if (this.base !== base || this.loggingOut) return;
