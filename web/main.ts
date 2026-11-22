@@ -963,6 +963,22 @@ async function removeMember(message: Message, block: boolean): Promise<void> {
   if (confirmed) send({ type: "chat:member:remove", requestId: crypto.randomUUID(), chatId: message.channelId, memberId: message.senderId, block });
 }
 
+/** OpenChat admins and co-admins can delete someone else's message for everyone (own messages are taken back instead). */
+function deletable(message: Message): boolean {
+  return message.channelKind === "square" && memberships[message.channelId]?.role !== undefined && !isMine(message)
+    && !message.unsent && message.contentType !== "CHATEVENT" && /^\d{1,24}$/.test(message.messageId);
+}
+
+async function deleteMessage(message: Message): Promise<void> {
+  const confirmed = await confirmDialog({
+    title: "刪除訊息",
+    message: `刪除 ${message.senderName} 的這則訊息。社群裡的所有人都不會再看到它的內容；這會立刻改變真實的 LINE 社群，無法在這裡復原。`,
+    confirmLabel: "刪除",
+    danger: true,
+  });
+  if (confirmed) send({ type: "chat:message:delete", requestId: crypto.randomUUID(), chatId: message.channelId, messageId: message.messageId });
+}
+
 function openMessageMenu(message: Message, x: number, y: number): void {
   const items: MenuItem[] = [];
   // Replies point at LINE's numeric message id; local placeholders have none yet, and a message taken back cannot be answered.
@@ -990,6 +1006,7 @@ function openMessageMenu(message: Message, x: number, y: number): void {
   }
   if (reactable(message)) items.push({ label: "回應…", action: () => openReactionMenu(message, x, y) });
   if (isMine(message) && !message.unsent && /^\d{1,24}$/.test(message.messageId)) items.push({ label: "收回", action: () => { void takeBack(message); } });
+  if (deletable(message)) items.push({ label: "刪除訊息", action: () => { void deleteMessage(message); } });
   if (removable(message)) {
     items.push({ label: `踢出 ${message.senderName}`, action: () => { void removeMember(message, false); } });
     if (message.channelKind === "square") items.push({ label: `踢出並封鎖 ${message.senderName}`, action: () => { void removeMember(message, true); } });
@@ -1656,6 +1673,9 @@ async function handle(frame: ServerFrame): Promise<void> {
     }
     case "chat:member:removed":
       if (signedIn && frame.chatId === selected) channelMeta.textContent = frame.block ? "已踢出並封鎖該成員。" : "已踢出該成員。";
+      return;
+    case "chat:message:deleted":
+      if (signedIn && frame.chatId === selected) channelMeta.textContent = "已刪除該訊息。";
       return;
     case "chat:checked":
       // Read on the phone: whatever this page counted for that chat is read now.

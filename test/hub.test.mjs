@@ -141,6 +141,11 @@ class FakeProvider {
     this.calls.push(["remove", channel, memberId, block]);
     if (this.removeError) throw this.removeError;
   }
+  deleteError = undefined;
+  async deleteMessage(channel, messageId) {
+    this.calls.push(["delete", channel, messageId]);
+    if (this.deleteError) throw this.deleteError;
+  }
 }
 
 async function freePort() {
@@ -2688,6 +2693,64 @@ test("member removal shares the connection's send budget; membership lookups sha
   for (let i = 0; i < 9; i += 1) await env.ask(bot, "profile:get", {});
   assert.equal((await env.ask(bot, "chat:membership:get", { chatId: SQUARE })).code, "RATE_LIMITED");
   assert.equal((await env.ask(env.page, "chat:member:remove", { chatId: CHAT, memberId: GROUP_MEMBER })).type, "chat:member:removed", "other sockets have their own budgets");
+});
+
+test("OpenChat messages of others are deleted through the adapter for pages and bots; everyone sees them taken back", async (t) => {
+  const env = await memberEnv(t);
+  const bot = await env.open();
+  assert.ok(bot.frames.find((frame) => frame.type === "hello").capabilities.includes("chat:message-delete"));
+  const said = (messageId, channelId, channelKind, senderId) =>
+    env.hub.handleMessage({ messageId, channelId, channelKind, senderId, senderName: "成員", text: "洗版", contentType: "NONE", createdAt: Number(messageId) }, "new");
+  said("801", SQUARE, "square", SQUARE_MEMBER);
+  said("802", SQUARE, "square", SQUARE_MEMBER);
+  said("803", CHAT, "group", GROUP_MEMBER);
+  said("804", OTHER, "group", GROUP_MEMBER);
+  // This account's own OpenChat message, under the member id its sends come back with: taken back, never deleted.
+  env.provider.sendText = async (channel, text) => env.provider.outgoing(channel, { messageId: "805", text, senderId: env.provider.ownMemberId });
+  assert.equal((await env.ask(env.page, "message:send", { chatId: SQUARE, text: "我的" })).type, "sent");
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+
+  assert.deepEqual(await env.ask(bot, "chat:message:delete", { chatId: SQUARE, messageId: "801" }), {
+    type: "chat:message:deleted", requestId: "member-2", chatId: SQUARE, messageId: "801",
+  });
+  const unsent = { type: "message:unsend", chatId: SQUARE, messageId: "801" };
+  assert.deepEqual(await bot.until((frame) => frame.type === "message:unsend"), unsent);
+  assert.deepEqual(await env.page.until((frame) => frame.type === "message:unsend"), unsent);
+  assert.equal(env.store.get("801", SQUARE).unsent, true);
+  t.mock.timers.tick(1_000);
+  assert.equal((await env.ask(env.page, "chat:message:delete", { chatId: SQUARE, messageId: "802" })).type, "chat:message:deleted");
+  const deletes = () => env.provider.calls.filter(([kind]) => kind === "delete").map((call) => call.slice(1));
+  assert.deepEqual(deletes(), [[{ channelId: SQUARE, kind: "square" }, "801"], [{ channelId: SQUARE, kind: "square" }, "802"]]);
+
+  const refused = [
+    [bot, { chatId: SQUARE, messageId: "801" }, "INVALID_REQUEST", "already taken back"],
+    [bot, { chatId: SQUARE, messageId: "805" }, "INVALID_REQUEST", "this account's own message"],
+    [bot, { chatId: SQUARE, messageId: "999" }, "INVALID_REQUEST", "a message this server never showed"],
+    [bot, { chatId: SQUARE, messageId: "../801" }, "INVALID_REQUEST", "not a LINE message id"],
+    [bot, { chatId: SQUARE }, "INVALID_REQUEST", "no message id"],
+    [env.page, { chatId: CHAT, messageId: "803" }, "MESSAGE_DELETE_UNSUPPORTED", "groups have no managers' delete"],
+    [bot, { chatId: OTHER, messageId: "804" }, "UNKNOWN_CHAT", "outside api.chats"],
+  ];
+  for (const [client, payload, code, why] of refused) {
+    t.mock.timers.tick(1_000);
+    assert.equal((await env.ask(client, "chat:message:delete", payload)).code, code, why);
+  }
+  assert.equal(deletes().length, 2, "refused requests never reach LINE");
+
+  said("806", SQUARE, "square", SQUARE_MEMBER);
+  env.provider.deleteError = new Error("no permission: secret");
+  t.mock.timers.tick(1_000);
+  const failed = await env.ask(bot, "chat:message:delete", { chatId: SQUARE, messageId: "806" });
+  assert.equal(failed.code, "MESSAGE_DELETE_FAILED");
+  assert.equal(JSON.stringify(failed).includes("secret"), false);
+  assert.equal(env.store.get("806", SQUARE).unsent, undefined, "a refused delete leaves the message shown");
+  env.provider.deleteError = undefined;
+
+  // Same budget as sends: five changes a second per connection.
+  t.mock.timers.tick(1_000);
+  for (let i = 0; i < 5; i += 1) await env.ask(bot, "chat:message:delete", { chatId: SQUARE, messageId: "999" });
+  assert.equal((await env.ask(bot, "chat:message:delete", { chatId: SQUARE, messageId: "806" })).code, "RATE_LIMITED");
+  assert.equal((await env.ask(bot, "message:send", { chatId: CHAT, text: "滿了" })).code, "RATE_LIMITED");
 });
 
 test("a late sender detail reaches pages as message:edit without an edited mark; bots get nothing and unknown or taken-back messages are ignored", async (t) => {

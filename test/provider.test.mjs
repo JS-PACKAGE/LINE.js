@@ -861,6 +861,20 @@ test("taking back calls talk or OpenChat unsend the way linejs' own unsend() doe
   assert.equal(await provider.fetchMessageMedia("950"), undefined);
 });
 
+test("deleting someone's message calls OpenChat destroyMessage and refuses other chat kinds", async () => {
+  const calls = [];
+  const base = fakeBase({ square: { async destroyMessage(request) { calls.push(request); } } });
+  const { provider } = await activeProvider(base);
+  await provider.deleteMessage({ channelId: SQUARE, kind: "square" }, "952");
+  assert.deepEqual(calls, [{ messageId: "952", squareChatMid: SQUARE }]);
+  for (const kind of ["group", "user", "room"]) {
+    await assert.rejects(provider.deleteMessage({ channelId: GROUP_A, kind }, "953"), /MESSAGE_DELETE_UNSUPPORTED/);
+  }
+  assert.equal(calls.length, 1);
+  base.square.destroyMessage = async () => { throw new InternalError("SquareException", "no permission"); };
+  await assert.rejects(provider.deleteMessage({ channelId: SQUARE, kind: "square" }, "954"), /no permission/, "LINE's refusal is the caller's failure");
+});
+
 test("talk history: an undecryptable message is a placeholder, decrypted ones keep text and reply, and the cursor's own message is not repeated", async () => {
   const requests = [];
   const at = (id) => String(1_700_000_000_000 + id);

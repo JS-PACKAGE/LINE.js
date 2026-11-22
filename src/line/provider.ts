@@ -117,6 +117,11 @@ export interface LineProvider {
    */
   removeMember(channel: ChannelRef, memberId: string, block: boolean): Promise<void>;
   /**
+   * Deletes someone else's message from an OpenChat chat for everyone (LINE lets the community's admins and
+   * co-admins; nothing is checked here). Other chat kinds have no such call.
+   */
+  deleteMessage(channel: ChannelRef, messageId: string): Promise<void>;
+  /**
    * Full text of the note a live note notification (card kind "note") points to, from LINE's note API.
    * Only notes of the chat itself (a group) or of its OpenChat community can be read.
    */
@@ -1853,6 +1858,16 @@ export class EvexLineProvider implements LineProvider {
     // Same calls as linejs' TalkMessage.unsend()/SquareMessage.unsend(), without their extra ownership lookup (the hub checks).
     if (channel.kind === "square") await client.base.square.unsendMessage({ messageId, squareChatMid: channel.channelId });
     else await client.base.talk.unsendMessage({ messageId });
+    if (this.client !== client) throw new Error("NOT_AUTHENTICATED");
+    this.mediaOrigins.delete(messageId);
+    this.updateSquareMessage(channel.channelId, messageId, { unsent: true });
+  }
+
+  async deleteMessage(channel: ChannelRef, messageId: string): Promise<void> {
+    if (channel.kind !== "square") throw new Error("MESSAGE_DELETE_UNSUPPORTED");
+    const client = this.requireClient();
+    // SquareService.destroyMessage: the manager's delete, as opposed to unsendMessage (the sender's own take-back).
+    await client.base.square.destroyMessage({ messageId, squareChatMid: channel.channelId });
     if (this.client !== client) throw new Error("NOT_AUTHENTICATED");
     this.mediaOrigins.delete(messageId);
     this.updateSquareMessage(channel.channelId, messageId, { unsent: true });

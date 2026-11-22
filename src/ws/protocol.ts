@@ -36,6 +36,8 @@ export type ServerFrame =
   | ({ type: "chat:membership"; requestId: string; chatId: string } & ChatMembership)
   /** LINE accepted the removal; `block` says the OpenChat member was also banned from rejoining. */
   | { type: "chat:member:removed"; requestId: string; chatId: string; memberId: string; block: boolean }
+  /** LINE accepted an OpenChat manager's delete of someone's message; everyone also gets `message:unsend` for it. */
+  | { type: "chat:message:deleted"; requestId: string; chatId: string; messageId: string }
   /** Current per-chat secret: answers a request (`requestId`), or is pushed to connected bots for allowed chats without one. */
   | { type: "chat:admin-token"; requestId?: string; chatId: string; token: string; createdAt: number }
   /** Successful one-time redemption; the replacement arrives separately as a pushed `chat:admin-token`. */
@@ -79,6 +81,11 @@ export type ClientFrame =
    * `block` (OpenChat only) also bans the member from rejoining the community.
    */
   | { type: "chat:member:remove"; requestId: string; chatId: string; memberId: string; block?: boolean }
+  /**
+   * Deletes someone's message (one this server has shown) from an OpenChat chat for everyone. LINE lets only the
+   * community's admins and co-admins; this server does not check. Pages and bots (bots: chats in `api.chats`).
+   */
+  | { type: "chat:message:delete"; requestId: string; chatId: string; messageId: string }
   /** Pages and bots; bots are restricted to known chats in `api.chats`. */
   | { type: "chat:admin-token:get"; requestId: string; chatId: string }
   /** Bots only: verifies and rotates the secret, without granting LINE or API permissions. */

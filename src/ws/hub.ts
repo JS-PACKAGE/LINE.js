@@ -102,6 +102,8 @@ const GENERIC = {
   MEMBERSHIP_FAILED: "無法讀取成員身分，請稍後重試。",
   MEMBER_REMOVE_UNSUPPORTED: "這種聊天室不支援這個操作。",
   MEMBER_REMOVE_FAILED: "無法移除這位成員，請稍後重試。",
+  MESSAGE_DELETE_UNSUPPORTED: "只有社群可以刪除他人的訊息。",
+  MESSAGE_DELETE_FAILED: "無法刪除這則訊息，請稍後重試。",
 } as const;
 
 function updateFrame(info: UpdateInfo): ServerFrame {
@@ -459,6 +461,33 @@ export function createHub(options: HubOptions): Hub {
       if (account !== generation) return;
       console.error("MEMBER_REMOVE_FAILED");
       fail(socket, "MEMBER_REMOVE_FAILED", requestId);
+    }
+  }
+
+  /** Pages and bots. Deletes someone's message for everyone in an OpenChat chat; LINE decides whether the account manages it. */
+  async function handleMessageDelete(socket: WebSocket, frame: Record<string, unknown>, scope?: ReadonlySet<string>): Promise<void> {
+    const parsed = parseMessageRequest(frame);
+    if (!parsed.ok) return fail(socket, "INVALID_REQUEST", parsed.requestId);
+    const { requestId, chatId, messageId } = parsed.value;
+    const channel = store.channelOf(chatId);
+    if (login.state !== "ready" || !channel || (scope && !scope.has(chatId))) return fail(socket, "UNKNOWN_CHAT", requestId);
+    if (channel.kind !== "square") return fail(socket, "MESSAGE_DELETE_UNSUPPORTED", requestId);
+    // Only a message this server has shown, still there, and someone else's (this account's own are taken back instead).
+    const message = store.get(messageId, chatId);
+    const mine = message !== undefined && (message.senderId === provider.getProfile().userId || message.senderId === ownSquareSenders.get(chatId));
+    if (!message || message.unsent || message.contentType === "CHATEVENT" || mine) return fail(socket, "INVALID_REQUEST", requestId);
+    const account = generation;
+    try {
+      await provider.deleteMessage({ channelId: chatId, kind: channel.kind }, messageId);
+      if (account !== generation || login.state !== "ready") return;
+      console.log(`訊息已刪除：chat=${chatId} message=${messageId}`);
+      // LINE may or may not echo the delete to this device: show it now (a later echo changes nothing).
+      takeBack(chatId, messageId);
+      send(socket, { type: "chat:message:deleted", requestId, chatId, messageId });
+    } catch {
+      if (account !== generation) return;
+      console.error("MESSAGE_DELETE_FAILED");
+      fail(socket, "MESSAGE_DELETE_FAILED", requestId);
     }
   }
 
@@ -901,7 +930,7 @@ export function createHub(options: HubOptions): Hub {
     socket.once("close", () => grants.clear());
     const sendLimiter = new SlidingWindowLimiter(config.limits.sendsPerSecond, 1000);
     const historyLimiter = new SlidingWindowLimiter(HISTORY_PER_SECOND, 1000);
-    send(socket, { type: "hello", protocol: PROTOCOL_VERSION, serverVersion, capabilities: ["chat:admins", "chat:admin-token", "chat:members", "chat:member-joined", "chat:member-updated", "chat:note-posted", "media:upload"] });
+    send(socket, { type: "hello", protocol: PROTOCOL_VERSION, serverVersion, capabilities: ["chat:admins", "chat:admin-token", "chat:members", "chat:member-joined", "chat:member-updated", "chat:message-delete", "chat:note-posted", "media:upload"] });
     send(socket, { type: "auth:state", state: login.state });
     send(socket, { type: "status", state: status });
     if (login.state === "ready") {
@@ -932,6 +961,11 @@ export function createHub(options: HubOptions): Hub {
           // Changes the real chat like a send does, so it shares this connection's send budget.
           if (!sendLimiter.allow()) fail(socket, "RATE_LIMITED", requestIdOf(frame as Record<string, unknown>));
           else void handleMemberRemove(socket, frame as Record<string, unknown>, botScope);
+          return;
+        case "chat:message:delete":
+          // Changes the real chat like a send does, so it shares this connection's send budget.
+          if (!sendLimiter.allow()) fail(socket, "RATE_LIMITED", requestIdOf(frame as Record<string, unknown>));
+          else void handleMessageDelete(socket, frame as Record<string, unknown>, botScope);
           return;
         case "chat:admin-token:get":
         case "chat:admin-token:consume":
@@ -1003,6 +1037,10 @@ export function createHub(options: HubOptions): Hub {
         case "chat:member:remove":
           if (!sendLimiter.allow()) fail(socket, "RATE_LIMITED", requestIdOf(frame as Record<string, unknown>));
           else void handleMemberRemove(socket, frame as Record<string, unknown>);
+          return;
+        case "chat:message:delete":
+          if (!sendLimiter.allow()) fail(socket, "RATE_LIMITED", requestIdOf(frame as Record<string, unknown>));
+          else void handleMessageDelete(socket, frame as Record<string, unknown>);
           return;
         case "chat:read":
           // Silent on purpose (see handleChatRead); the shared limiter keeps a script from hammering LINE.

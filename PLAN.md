@@ -184,6 +184,8 @@
 
 > v1.24 驗證：typecheck、build 與全部測試通過（含 adapter 兩種聊天室的呼叫參數、跨社群對象與自己被拒、hub 的範圍、格式、限流與失敗代碼）；另以實際 `dist/main.js`（linejs 呼叫為替身）於瀏覽器操作右鍵選單與 `/api/ws` 影格驗證。未呼叫真實 LINE，不宣稱真實踢出與封鎖生效。
 
+> v1.25（小語裁示：社群管理員／共同管理員可刪除他人訊息，網頁與 `/api/ws` 皆可，協定版本仍為 2）：新增 `chat:message:delete { requestId, chatId, messageId }`，成功回 `chat:message:deleted { requestId, chatId, messageId }`，並把該訊息以 `message:unsend` 通知網頁與 `api.chats` 內的機器人。只接受已知社群聊天室（其他回 `MESSAGE_DELETE_UNSUPPORTED`；一般群組沒有管理員刪除他人訊息的 API）、伺服器已顯示、未收回、非聊天事件、非本帳號所發的訊息；adapter 經 linejs `base.square.destroyMessage`；伺服器不判斷權限，LINE 拒絕回 `MESSAGE_DELETE_FAILED`；與 `message:send` 共用每連線每秒 5 次；`/api/ws` 以 `capabilities` 的 `chat:message-delete` 宣告。網頁在自己是管理員／共同管理員的社群，於別人的訊息右鍵選單顯示「刪除訊息」，確認後送出。驗證：typecheck、build 與 389 項測試通過；以內建網頁加替身 provider 於瀏覽器確認管理員看得到並可完成刪除（顯示佔位）、一般成員看不到、自己的訊息只有「收回」。未呼叫真實 LINE，不宣稱真實刪除生效。
+
 > 效能（2026-10 小語要求持續自我分析）：(1) 頻道清單重整後若清單對用戶端無可見變化（名稱、圖片、未讀、預覽、成員數、順序、增減皆同），不再廣播 `channels`，未變的頻道物件保持同一參照，網頁不必重建列。(2) 社群即時訊息：LINE 的 `NOTIFICATION_MESSAGE` 自帶 `senderDisplayName`，adapter 在 `square:event` 先記下，成員查詢慢、逾時或失敗時訊息仍顯示真名。(3) 小語裁示：talk 端變動與未知聊天室來訊觸發的重整沿用上次完整清單的社群摘要（`reuseSquareSummaries`），不再逐一 `getSquareChatStatus`；登入與網頁 `channels:refresh` 仍完整重查，進行中的沿用式重整不冒充完整結果；社群未讀與成員數改由 `NOTIFIED_UPDATE_SQUARE_CHAT_STATUS` 事件即時更新並以 `channel` 影格推給網頁（`onSquareStatus`／`handleSquareStatus`／`store.setCounts`）。模擬（150 ms RTT、250 好友、50 群組、40 社群）：完整重整 48 次呼叫 1.51 秒，沿用式 8 次呼叫 0.46 秒。(4) 小語裁示：社群歷史先試 `direction: BACKWARD`，第一頁含清單 `lastMessage` id 才採信並依需求往回補頁（1000 則聊天開啟第一頁只需 1 次請求，整段走完 10 次；原本一律 10 次後才能顯示），否則退回全走；無清單摘要不探測；日誌 `社群歷史：… backward=verified|fallback`。**LINE 是否接受 BACKWARD 尚未以真實帳號確認**，部署後請小語開一個大社群並看日誌。(5) 社群成員改以 `getSquareMembers` 每批 50 人查詢（100 個陌生寄件者：原本 100 次請求、5 併發 20 輪，現在 2 次）；LINE 拒絕一次即改回逐人查詢並記 `社群成員批次查詢失敗，改為逐一查詢`，被拒的那批經佇列逐人重查，同時 5 個請求的上限不變。**批次上限與 LINE 是否接受尚未以真實帳號確認**。(6) 小語裁示：即時訊息不再等成員查詢——寄件者尚未查過的訊息立即送出（名字用事件附帶的或「成員」佔位），查詢回來後若名字、頭像、角色或由名字組成的事件文字有變，adapter 以 `onMessage(message, "sender")` 再送一次；hub 只改快取訊息的寄件者欄位（`store.setSender`，不設 `editedAt`，訊息若已被編輯或收回則文字不動），以 `message:edit` 推給網頁，**機器人不收**（內容沒變）；社群歷史快取同樣只補寄件者欄位。寄件者已知的訊息行為不變、不會多送。實測基線：build 2.6 秒、383 項測試 10 秒、後端模組載入 148 ms、前端 bundle 90 KB。網頁連線重播實測（真實服務＋無頭 Chromium）：20 個聊天室 × 500 則（2.6 MB）310 ms 收完、頻道列表 204 ms 可見、開啟聊天 103 ms；60 × 500（7.8 MB）436 ms 收完、無任何 long task、開啟聊天 62 ms——連線與渲染路徑不是瓶頸，不再追。
 
 > v1.21（小語裁示：詐騙機率分析移交 NekoGuard，協定版本仍為 2）：移除 `jev` 設定區段、`src/jev/`、`scam:check`／`scam:state`／`scam:result` 與相關錯誤碼、網頁右鍵選單「詐騙機率分析」；舊設定檔的 `jev` 區段會被忽略。v1.15、v1.16 與詐騙分析加速的紀錄僅保留為歷史。驗證：typecheck、build 與 346 項測試通過；以含舊 `jev` 區段的設定啟動實際 `dist/main.js`，服務正常啟動、網頁連線不再收到 `scam:state`，`scam:check` 回 `UNKNOWN_TYPE`（機器人連線同樣由測試確認）。
@@ -394,7 +396,7 @@
 
 | type | 負載 |
 |---|---|
-| `hello` | `{ protocol: 2, serverVersion, capabilities? }`（僅 `/api/ws` 宣告 `capabilities: ["chat:admins", "chat:admin-token", "chat:members", "chat:member-joined", "chat:member-updated", "chat:note-posted", "media:upload"]`） |
+| `hello` | `{ protocol: 2, serverVersion, capabilities? }`（僅 `/api/ws` 宣告 `capabilities: ["chat:admins", "chat:admin-token", "chat:members", "chat:member-joined", "chat:member-updated", "chat:message-delete", "chat:note-posted", "media:upload"]`） |
 | `update:available` | `{ version, current, url }`（url 僅限本專案 GitHub Release 頁） |
 | `auth:state` | `{ state: "restoring"｜"idle"｜"authenticating"｜"ready"｜"error" }`（連線即送、變動廣播；不含祕密） |
 | `auth:qr` | `{ url }`（一次性；只送給發起 `auth:start` 的連線） |
@@ -404,6 +406,7 @@
 | `chat:admins` | `{ requestId, chatId, ownMemberId, admins: ChatAdmin[] }`（只回要求的機器人連線） |
 | `chat:membership` | `{ requestId, chatId, memberId, role? }`（本帳號在群組／社群的身分；只回要求的連線） |
 | `chat:member:removed` | `{ requestId, chatId, memberId, block }`（LINE 已接受踢出；只回要求的連線） |
+| `chat:message:deleted` | `{ requestId, chatId, messageId }`（LINE 已接受社群管理員刪除；只回要求的連線，另以 `message:unsend` 通知） |
 | `chat:admin-token` | `{ requestId?, chatId, token, createdAt }`（有 `requestId`：回應要求者；無 `requestId`：主動推送給所有外掛，限 `api.chats`） |
 | `chat:admin-token:consumed` | `{ requestId, chatId }`（只回成功兌換的機器人，不含新權杖；新權杖另行推送） |
 | `chat:admin-token:changed` | `{ chatId }`（失效通知，不含祕密；網頁重新取得，外掛於 `api.chats` 聊天室移除時收到） |
@@ -439,6 +442,7 @@
 | `chat:admins:get` | `{ requestId, chatId }`（僅機器人 API；指定社群聊天室的全部管理員與共同管理員） |
 | `chat:membership:get` | `{ requestId, chatId }`（網頁與機器人；群組／社群，機器人限 `api.chats`） |
 | `chat:member:remove` | `{ requestId, chatId, memberId, block? }`（踢出成員；`block` 僅社群；與 `message:send` 共用頻率上限） |
+| `chat:message:delete` | `{ requestId, chatId, messageId }`（社群管理員刪除他人訊息；網頁與機器人，機器人限 `api.chats`；與 `message:send` 共用頻率上限） |
 | `chat:admin-token:get` | `{ requestId, chatId }`（網頁可取任何已知聊天室；機器人限 `api.chats`） |
 | `chat:admin-token:consume` | `{ requestId, chatId, token }`（僅機器人；成功一次即輪替） |
 | `channels:refresh` | `{}` |
