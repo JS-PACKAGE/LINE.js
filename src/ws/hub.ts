@@ -847,9 +847,11 @@ export function createHub(options: HubOptions): Hub {
           if (botScope.has(chatId)) broadcastBots({ type: "chat:admin-token:changed", chatId });
         }
         pushChatAdminTokens(botWss.clients);
-      } catch {
+      } catch (error) {
         if (account !== generation) return;
-        console.error("CHANNELS_FAILED");
+        // Class name and LINE's short message (error codes, not chat content), so a failure can be traced.
+        const detail = error instanceof Error ? `${error.name.slice(0, 40)}: ${error.message.replace(/[\r\n]+/g, " ").slice(0, 200)}` : typeof error;
+        console.error(`CHANNELS_FAILED reason=${detail}`);
         broadcast({ type: "error", code: "CHANNELS_FAILED", message: GENERIC.CHANNELS_FAILED });
       } finally {
         if (account === generation && refreshing === entry) refreshing = undefined;

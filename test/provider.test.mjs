@@ -23,6 +23,9 @@ function fakeBase(overrides = {}) {
     talk: {
       async getContactsV2({ mids }) { return { contacts: Object.fromEntries(mids.map((m) => [m, { contact: { mid: m, displayName: `名-${m.slice(-3)}` } }])) }; },
       async getMessageBoxes() { return { messageBoxes: [], hasNext: false }; },
+      // No joined groups unless a test lists some.
+      async getAllChatMids() { return { memberChatMids: [] }; },
+      async getChats() { return { chats: [] }; },
       ...overrides.talk,
     },
     square: {
@@ -57,6 +60,19 @@ async function activeProvider(base, client = {}) {
   // Listening would start real polling; the tests emit events themselves.
   provider.listen = () => {};
   provider.base = base;
+  // Tests list chats as `fetchJoinedChats() { return [{ mid, name, raw }] }`; the provider asks talk directly
+  // (getAllChatMids, then getChats in batches), so serve those two calls from that list.
+  if (client.fetchJoinedChats) {
+    const list = client.fetchJoinedChats;
+    base.talk = {
+      ...base.talk,
+      async getAllChatMids() { return { memberChatMids: (await list()).map((chat) => chat.mid) }; },
+      async getChats({ chatMids }) {
+        const all = await list();
+        return { chats: chatMids.map((id) => all.find((chat) => chat.mid === id)).map((chat) => ({ ...chat.raw, chatMid: chat.mid, chatName: chat.name })) };
+      },
+    };
+  }
   await provider.activate(base);
   Object.assign(provider.client, client);
   return { provider, received, errors, reactions, joined, updated, notes, diagnostics, emit: (...args) => provider.client.emit(...args) };
@@ -309,6 +325,30 @@ test("friends are fetched in batches of 100, a few at a time, in LINE's order", 
   assert.deepEqual(sizes, [100, 100, 100, 100, 100, 100, 100, 50]);
   assert.ok(most > 1 && most <= 3, `batches overlap but stay bounded (saw ${most})`);
   assert.deepEqual(channels.map((channel) => channel.channelId), friends);
+});
+
+test("joined chats are fetched in getChats batches of at most 100 mids (LINE refuses more with INVALID_LENGTH)", async () => {
+  const groups = Array.from({ length: 250 }, (_, index) => `c${String(index).padStart(32, "0")}`);
+  const sizes = [];
+  const base = fakeBase({
+    talk: {
+      async getAllChatMids() { return { memberChatMids: groups }; },
+      async getChats({ chatMids }) {
+        sizes.push(chatMids.length);
+        if (chatMids.length > 100) throw new Error("INVALID_LENGTH");
+        return { chats: chatMids.map((chatMid) => ({ chatMid, chatName: `群-${chatMid.slice(-3)}`, type: "GROUP" })) };
+      },
+    },
+    relation: { async getUserFriendIds() { return { userFriendMids: [] }; } },
+  });
+  const { provider } = await activeProvider(base, {
+    async fetchJoinedSquares() { return []; },
+    async fetchJoinedSquareChats() { return []; },
+  });
+  const channels = await provider.fetchChannels();
+  assert.deepEqual(sizes, [100, 100, 50]);
+  assert.deepEqual(channels.map((channel) => channel.channelId), groups);
+  assert.equal(channels[249].name, "群-249");
 });
 
 test("late friend lookups cannot overwrite a replacement account's names or start more batches", async (t) => {
@@ -2194,8 +2234,7 @@ function backwardBase(total, { honoursBackward = true } = {}) {
 }
 
 async function listedProvider(base) {
-  const result = await activeProvider(base);
-  Object.assign(result.provider.client, { async fetchJoinedChats() { return []; }, async fetchJoinedSquares() { return []; }, async fetchJoinedSquareChats() { return [{ raw: { squareChatMid: SQUARE, squareMid: `s${"c".repeat(32)}`, name: "社群" } }]; } });
+  const result = await activeProvider(base, { async fetchJoinedChats() { return []; }, async fetchJoinedSquares() { return []; }, async fetchJoinedSquareChats() { return [{ raw: { squareChatMid: SQUARE, squareMid: `s${"c".repeat(32)}`, name: "社群" } }]; } });
   await result.provider.fetchChannels();
   return result;
 }
