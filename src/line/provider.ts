@@ -137,6 +137,8 @@ export interface LineProvider {
 const UNKNOWN_MEMBER = "成員";
 
 const FRIEND_BATCH = 100;
+/** LINE refuses getChats with more mids than this (INVALID_LENGTH, LIMIT=100). */
+const CHAT_BATCH = 100;
 const FRIEND_BATCH_CONCURRENCY = 3;
 const STICKER_TIMEOUT_MS = 10_000;
 const STICKER_MAX_BYTES = 2 * 1024 * 1024;
@@ -1984,12 +1986,27 @@ export class EvexLineProvider implements LineProvider {
     return friends;
   }
 
+  /**
+   * linejs' Client.fetchJoinedChats sends every joined mid in one getChats call, which LINE refuses past 100
+   * (INVALID_LENGTH), losing the whole list for accounts in many groups. Same calls, in batches.
+   */
+  private async fetchJoinedChats(client: Client): Promise<{ mid: string; name: string; raw: Awaited<ReturnType<Client["base"]["talk"]["getChats"]>>["chats"][number] }[]> {
+    const joined = await client.base.talk.getAllChatMids({ request: { withMemberChats: true }, syncReason: "INTERNAL" });
+    const mids = joined.memberChatMids ?? [];
+    const raws: Awaited<ReturnType<Client["base"]["talk"]["getChats"]>>["chats"] = [];
+    for (let start = 0; start < mids.length; start += CHAT_BATCH) {
+      const { chats } = await client.base.talk.getChats({ chatMids: mids.slice(start, start + CHAT_BATCH) });
+      raws.push(...(chats ?? []));
+    }
+    return raws.map((raw) => ({ mid: raw.chatMid, name: raw.chatName, raw }));
+  }
+
   async fetchChannels(options: FetchChannelsOptions = {}): Promise<Channel[]> {
     const client = this.client;
     if (!client || this.stopped) throw new Error("NOT_AUTHENTICATED");
     // Square access is optional (accounts without OpenChat must still list talk chats); all four start at once.
     const squaresLoading = Promise.allSettled([client.fetchJoinedSquares(), client.fetchJoinedSquareChats()]);
-    const [chats, friends] = await Promise.all([client.fetchJoinedChats(), this.fetchFriends(client)]);
+    const [chats, friends] = await Promise.all([this.fetchJoinedChats(client), this.fetchFriends(client)]);
     const [squares, squareChats] = await squaresLoading;
     const channels: Channel[] = [...friends];
     for (const chat of chats) {
